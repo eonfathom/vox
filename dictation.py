@@ -2805,8 +2805,47 @@ if IS_WINDOWS:
         with _kbd_controller.pressed(PKey.ctrl):
             _kbd_controller.press("v")
             _kbd_controller.release("v")
-        time.sleep(0.03)  # let the target app consume the paste first
-        pyperclip.copy(text)  # leave the clean transcription on the clipboard
+        log(f">> Paste sent (Ctrl+V) to {_fg_class()}")
+        # Leave the clean transcription (no trailing space) on the clipboard -
+        # but NOT right away. Ctrl+V only ASKS the target to read the
+        # clipboard; Chromium/Electron apps (Claude, browsers, Slack) read it
+        # asynchronously, and under load that takes far longer than the 30 ms
+        # this used to wait. Rewriting the clipboard empties it first, so a
+        # late reader found it empty and pasted nothing, leaving the text on
+        # the clipboard for a manual Ctrl+V (seen 2026-12). So: restore later,
+        # off this thread, and only if nobody has touched the clipboard since
+        # (a copy of your own in the meantime wins).
+        if trailing_space:
+            seq = _clip_seq()
+            t = threading.Timer(_CLIP_RESTORE_DELAY, _restore_clip, (text, seq))
+            t.daemon = True
+            t.start()
+
+    _CLIP_RESTORE_DELAY = 1.0  # seconds after Ctrl+V before the space is dropped
+
+    def _clip_seq():
+        try:
+            return ctypes.windll.user32.GetClipboardSequenceNumber()
+        except Exception:
+            return None
+
+    def _restore_clip(text, seq):
+        try:
+            if seq is not None and _clip_seq() == seq:
+                pyperclip.copy(text)
+        except Exception as e:
+            log(f">> Clipboard restore skipped: {e}")
+
+    def _fg_class():
+        """Class name of the foreground window, for the paste log line."""
+        try:
+            u32 = ctypes.windll.user32
+            hwnd = u32.GetForegroundWindow()
+            buf = ctypes.create_unicode_buffer(128)
+            u32.GetClassNameW(hwnd, buf, 128)
+            return buf.value or "?"
+        except Exception:
+            return "?"
 
 else:
     TERMINAL_CLASSES = {
